@@ -1,261 +1,202 @@
 package main
 
 import (
+	"image/color"
 	"log"
 	"math"
+	"sync"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
 const (
-	gridN      = 128
-	gridSize   = (gridN + 2) * (gridN + 2)
-	windowW    = 600
-	windowH    = 600
-	dt         = 0.1
-	diffRate   = 0.00001
-	viscRate   = 0.00001
-	buoyancy   = 2.8
-	vorticity  = 25.0
+	N         = 160
+	Size      = (N + 2) * (N + 2)
+	dt        = 0.1
+	diff      = 0.00001
+	visc      = 0.00001
+	vorticity = 1.8
 )
 
-func ix(x, y int) int {
-	return x + (gridN+2)*y
-}
-
-func clamp(val, minVal, maxVal float64) float64 {
-	if val < minVal {
-		return minVal
-	}
-	if val > maxVal {
-		return maxVal
-	}
-	return val
-}
-
 type FluidSim struct {
-	u, v         []float64
-	uPrev, vPrev []float64
-	dens, dPrev  []float64
-	temp, tPrev  []float64
-	curl         []float64
-	pixels       []byte
-	canvasImg    *ebiten.Image
-	tickCount    float64
+	u, v, uPrev, vPrev []float64
+	dens, densPrev     []float64
+	curl               []float64
+	img                *ebiten.Image
+	prevX, prevY       int
 }
 
 func NewFluidSim() *FluidSim {
-	dim := gridN + 2
 	return &FluidSim{
-		u:         make([]float64, gridSize),
-		v:         make([]float64, gridSize),
-		uPrev:     make([]float64, gridSize),
-		vPrev:     make([]float64, gridSize),
-		dens:      make([]float64, gridSize),
-		dPrev:     make([]float64, gridSize),
-		temp:      make([]float64, gridSize),
-		tPrev:     make([]float64, gridSize),
-		curl:      make([]float64, gridSize),
-		pixels:    make([]byte, dim*dim*4),
-		canvasImg: ebiten.NewImage(dim, dim),
+		u: make([]float64, Size), v: make([]float64, Size),
+		uPrev: make([]float64, Size), vPrev: make([]float64, Size),
+		dens: make([]float64, Size), densPrev: make([]float64, Size),
+		curl: make([]float64, Size),
+		img:  ebiten.NewImage(N, N),
 	}
 }
 
-func (s *FluidSim) emitSource() {
-	s.tickCount += 0.08
-	cx, cy := gridN/2, gridN-6
-	for dy := -2; dy <= 2; dy++ {
-		for dx := -6; dx <= 6; dx++ {
-			if dx*dx+dy*dy <= 36 {
-				idx := ix(cx+dx, cy+dy)
-				s.dens[idx] = clamp(s.dens[idx]+0.35, 0, 2.5)
-				s.temp[idx] = clamp(s.temp[idx]+0.5, 0, 3.0)
-				s.v[idx] -= 1.2
-				s.u[idx] += math.Sin(s.tickCount+float64(dx)*0.4) * 0.25
-			}
-		}
-	}
-}
+func IX(x, y int) int { return x + (N+2)*y }
 
 func setBnd(b int, x []float64) {
-	for i := 1; i <= gridN; i++ {
+	for i := 1; i <= N; i++ {
 		if b == 1 {
-			x[ix(0, i)] = -x[ix(1, i)]
-			x[ix(gridN+1, i)] = -x[ix(gridN, i)]
+			x[IX(0, i)] = -x[IX(1, i)]
+			x[IX(N+1, i)] = -x[IX(N, i)]
 		} else {
-			x[ix(0, i)] = x[ix(1, i)]
-			x[ix(gridN+1, i)] = x[ix(gridN, i)]
+			x[IX(0, i)] = x[IX(1, i)]
+			x[IX(N+1, i)] = x[IX(N, i)]
 		}
 		if b == 2 {
-			x[ix(i, 0)] = -x[ix(i, 1)]
-			x[ix(i, gridN+1)] = -x[ix(i, gridN)]
+			x[IX(i, 0)] = -x[IX(i, 1)]
+			x[IX(i, N+1)] = -x[IX(i, N)]
 		} else {
-			x[ix(i, 0)] = x[ix(i, 1)]
-			x[ix(i, gridN+1)] = x[ix(i, gridN)]
+			x[IX(i, 0)] = x[IX(i, 1)]
+			x[IX(i, N+1)] = x[IX(i, N)]
 		}
 	}
-	x[ix(0, 0)] = 0.5 * (x[ix(1, 0)] + x[ix(0, 1)])
-	x[ix(0, gridN+1)] = 0.5 * (x[ix(1, gridN+1)] + x[ix(0, gridN)])
-	x[ix(gridN+1, 0)] = 0.5 * (x[ix(gridN, 0)] + x[ix(gridN+1, 1)])
-	x[ix(gridN+1, gridN+1)] = 0.5 * (x[ix(gridN, gridN+1)] + x[ix(gridN+1, gridN)])
 }
 
-func linSolve(b int, x, x0 []float64, a, c float64, iter int) {
-	invC := 1.0 / c
-	for k := 0; k < iter; k++ {
-		for j := 1; j <= gridN; j++ {
-			for i := 1; i <= gridN; i++ {
-				x[ix(i, j)] = (x0[ix(i, j)] + a*(
-					x[ix(i-1, j)] + x[ix(i+1, j)] +
-						x[ix(i, j-1)] + x[ix(i, j+1)])) * invC
+// Red-Black Gauss-Seidel法による並列ソルバー
+func linSolveParallel(b int, x, x0 []float64, a, c float64) {
+	cRecip := 1.0 / c
+	var wg sync.WaitGroup
+	for k := 0; k < 12; k++ {
+		for colorPass := 0; colorPass < 2; colorPass++ {
+			wg.Add(N)
+			for j := 1; j <= N; j++ {
+				go func(j int) {
+					defer wg.Done()
+					start := 1 + ((j + colorPass) % 2)
+					for i := start; i <= N; i += 2 {
+						x[IX(i, j)] = (x0[IX(i, j)] + a*(x[IX(i-1, j)]+x[IX(i+1, j)]+x[IX(i, j-1)]+x[IX(i, j+1)])) * cRecip
+					}
+				}(j)
 			}
+			wg.Wait()
 		}
 		setBnd(b, x)
 	}
 }
 
-func diffuse(b int, x, x0 []float64, rate float64) {
-	a := dt * rate * float64(gridN*gridN)
-	linSolve(b, x, x0, a, 1.0+4.0*a, 16)
-}
-
-func advect(b int, d, d0, velX, velY []float64) {
-	dt0 := dt * float64(gridN)
-	for j := 1; j <= gridN; j++ {
-		for i := 1; i <= gridN; i++ {
-			x := clamp(float64(i)-dt0*velX[ix(i, j)], 0.5, float64(gridN)+0.5)
-			y := clamp(float64(j)-dt0*velY[ix(i, j)], 0.5, float64(gridN)+0.5)
-
-			i0 := int(x)
-			i1 := i0 + 1
-			j0 := int(y)
-			j1 := j0 + 1
-			s1 := x - float64(i0)
-			s0 := 1.0 - s1
-			t1 := y - float64(j0)
-			t0 := 1.0 - t1
-
-			d[ix(i, j)] =
-				s0*(t0*d0[ix(i0, j0)]+t1*d0[ix(i0, j1)]) +
-					s1*(t0*d0[ix(i1, j0)]+t1*d0[ix(i1, j1)])
-		}
+func (f *FluidSim) advect(b int, d, d0, u, v []float64) {
+	dt0 := dt * float64(N)
+	var wg sync.WaitGroup
+	wg.Add(N)
+	for j := 1; j <= N; j++ {
+		go func(j int) {
+			defer wg.Done()
+			for i := 1; i <= N; i++ {
+				x := math.Max(0.5, math.Min(float64(N)+0.5, float64(i)-dt0*u[IX(i, j)]))
+				y := math.Max(0.5, math.Min(float64(N)+0.5, float64(j)-dt0*v[IX(i, j)]))
+				i0, j0 := int(x), int(y)
+				i1, j1 := i0+1, j0+1
+				s1, t1 := x-float64(i0), y-float64(j0)
+				s0, t0 := 1.0-s1, 1.0-t1
+				d[IX(i, j)] = s0*(t0*d0[IX(i0, j0)]+t1*d0[IX(i0, j1)]) +
+					s1*(t0*d0[IX(i1, j0)]+t1*d0[IX(i1, j1)])
+			}
+		}(j)
 	}
+	wg.Wait()
 	setBnd(b, d)
 }
 
-func (s *FluidSim) applyBuoyancyAndVorticity() {
-	for j := 1; j <= gridN; j++ {
-		for i := 1; i <= gridN; i++ {
-			idx := ix(i, j)
-			forceY := -buoyancy * (0.65*s.temp[idx] + 0.35*s.dens[idx])
-			s.v[idx] += dt * forceY
-			s.temp[idx] *= 0.992
-			s.dens[idx] *= 0.996
-		}
-	}
-
-	for j := 1; j <= gridN; j++ {
-		for i := 1; i <= gridN; i++ {
-			dvdx := (s.v[ix(i+1, j)] - s.v[ix(i-1, j)]) * 0.5
-			dudy := (s.u[ix(i, j+1)] - s.u[ix(i, j-1)]) * 0.5
-			s.curl[ix(i, j)] = math.Abs(dvdx - dudy)
-		}
-	}
-
-	for j := 2; j < gridN; j++ {
-		for i := 2; i < gridN; i++ {
-			dwx := (s.curl[ix(i+1, j)] - s.curl[ix(i-1, j)]) * 0.5
-			dwy := (s.curl[ix(i, j+1)] - s.curl[ix(i, j-1)]) * 0.5
-			length := math.Hypot(dwx, dwy) + 1e-6
-			dwx /= length
-			dwy /= length
-
-			idx := ix(i, j)
-			dvdx := (s.v[ix(i+1, j)] - s.v[ix(i-1, j)]) * 0.5
-			dudy := (s.u[ix(i, j+1)] - s.u[ix(i, j-1)]) * 0.5
-			vort := dvdx - dudy
-
-			s.u[idx] += dt * vorticity * (dwy * vort)
-			s.v[idx] += dt * vorticity * (-dwx * vort)
-		}
-	}
-}
-
-func project(velX, velY, p, div []float64) {
-	for j := 1; j <= gridN; j++ {
-		for i := 1; i <= gridN; i++ {
-			div[ix(i, j)] = -0.5 * (
-				velX[ix(i+1, j)] - velX[ix(i-1, j)] +
-					velY[ix(i, j+1)] - velY[ix(i, j-1)]) / float64(gridN)
-			p[ix(i, j)] = 0
+func (f *FluidSim) project(u, v, p, div []float64) {
+	for j := 1; j <= N; j++ {
+		for i := 1; i <= N; i++ {
+			div[IX(i, j)] = -0.5 * (u[IX(i+1, j)] - u[IX(i-1, j)] + v[IX(i, j+1)] - v[IX(i, j-1)]) / float64(N)
+			p[IX(i, j)] = 0
 		}
 	}
 	setBnd(0, div)
 	setBnd(0, p)
-	linSolve(0, p, div, 1, 4, 16)
-
-	for j := 1; j <= gridN; j++ {
-		for i := 1; i <= gridN; i++ {
-			velX[ix(i, j)] -= 0.5 * float64(gridN) * (p[ix(i+1, j)] - p[ix(i-1, j)])
-			velY[ix(i, j)] -= 0.5 * float64(gridN) * (p[ix(i, j+1)] - p[ix(i, j-1)])
+	linSolveParallel(0, p, div, 1, 4)
+	for j := 1; j <= N; j++ {
+		for i := 1; i <= N; i++ {
+			u[IX(i, j)] -= 0.5 * float64(N) * (p[IX(i+1, j)] - p[IX(i-1, j)])
+			v[IX(i, j)] -= 0.5 * float64(N) * (p[IX(i, j+1)] - p[IX(i, j-1)])
 		}
 	}
-	setBnd(1, velX)
-	setBnd(2, velY)
+	setBnd(1, u)
+	setBnd(2, v)
 }
 
-func (s *FluidSim) Update() error {
-	s.emitSource()
-	s.applyBuoyancyAndVorticity()
+func (f *FluidSim) applyVorticity() {
+	for j := 1; j <= N; j++ {
+		for i := 1; i <= N; i++ {
+			duDy := (f.u[IX(i, j+1)] - f.u[IX(i, j-1)]) * 0.5
+			dvDx := (f.v[IX(i+1, j)] - f.v[IX(i-1, j)]) * 0.5
+			f.curl[IX(i, j)] = dvDx - duDy
+		}
+	}
+	for j := 2; j < N; j++ {
+		for i := 2; i < N; i++ {
+			dx := math.Abs(f.curl[IX(i+1, j)]) - math.Abs(f.curl[IX(i-1, j)])
+			dy := math.Abs(f.curl[IX(i, j+1)]) - math.Abs(f.curl[IX(i, j-1)])
+			length := math.Hypot(dx, dy) + 1e-5
+			dx /= length
+			dy /= length
+			f.u[IX(i, j)] += dy * f.curl[IX(i, j)] * vorticity * dt
+			f.v[IX(i, j)] -= dx * f.curl[IX(i, j)] * vorticity * dt
+		}
+	}
+}
 
-	diffuse(1, s.uPrev, s.u, viscRate)
-	diffuse(2, s.vPrev, s.v, viscRate)
-	project(s.uPrev, s.vPrev, s.u, s.v)
+func (f *FluidSim) Update() error {
+	// マウスインタラクション
+	mx, my := ebiten.CursorPosition()
+	if mx > 1 && mx < N && my > 1 && my < N && ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft) {
+		f.u[IX(mx, my)] += float64(mx-f.prevX) * 3.0
+		f.v[IX(mx, my)] += float64(my-f.prevY) * 3.0
+		f.dens[IX(mx, my)] += 8.0
+	}
+	f.prevX, f.prevY = mx, my
 
-	advect(1, s.u, s.uPrev, s.uPrev, s.vPrev)
-	advect(2, s.v, s.vPrev, s.uPrev, s.vPrev)
-	project(s.u, s.v, s.uPrev, s.vPrev)
+	// 蒸気ソース
+	for i := N/2 - 5; i <= N/2+5; i++ {
+		f.dens[IX(i, N-5)] += 2.5
+		f.v[IX(i, N-5)] -= 2.0
+	}
 
-	diffuse(0, s.dPrev, s.dens, diffRate)
-	advect(0, s.dens, s.dPrev, s.u, s.v)
+	f.applyVorticity()
+	aV := dt * visc * float64(N*N)
+	linSolveParallel(1, f.uPrev, f.u, aV, 1+4*aV)
+	linSolveParallel(2, f.vPrev, f.v, aV, 1+4*aV)
+	f.project(f.uPrev, f.vPrev, f.u, f.v)
+	f.advect(1, f.u, f.uPrev, f.uPrev, f.vPrev)
+	f.advect(2, f.v, f.vPrev, f.uPrev, f.vPrev)
+	f.project(f.u, f.v, f.uPrev, f.vPrev)
 
-	diffuse(0, s.tPrev, s.temp, diffRate*1.5)
-	advect(0, s.temp, s.tPrev, s.u, s.v)
+	aD := dt * diff * float64(N*N)
+	linSolveParallel(0, f.densPrev, f.dens, aD, 1+4*aD)
+	f.advect(0, f.dens, f.densPrev, f.u, f.v)
 
 	return nil
 }
 
-func (s *FluidSim) Draw(screen *ebiten.Image) {
-	dim := gridN + 2
-	for j := 0; j < dim; j++ {
-		for i := 0; i < dim; i++ {
-			d := clamp(s.dens[ix(i, j)], 0, 1.0)
-			t := clamp(s.temp[ix(i, j)]*0.35, 0, 1.0)
-			p := (i + j*dim) * 4
-			s.pixels[p] = byte(11 + d*215 + t*25)
-			s.pixels[p+1] = byte(15 + d*225 + t*20)
-			s.pixels[p+2] = byte(25 + d*230)
-			s.pixels[p+3] = 255
+func (f *FluidSim) Draw(screen *ebiten.Image) {
+	for j := 1; j <= N; j++ {
+		for i := 1; i <= N; i++ {
+			idx := IX(i, j)
+			f.dens[idx] *= 0.992
+			val := uint8(math.Min(255, f.dens[idx]*110))
+			f.img.Set(i-1, j-1, color.RGBA{R: val, G: val, B: uint8(math.Min(255, float64(val)*1.05)), A: 255})
 		}
 	}
-	s.canvasImg.WritePixels(s.pixels)
-
 	op := &ebiten.DrawImageOptions{}
-	scaleX := float64(windowW) / float64(dim)
-	scaleY := float64(windowH) / float64(dim)
-	op.GeoM.Scale(scaleX, scaleY)
-	screen.DrawImage(s.canvasImg, op)
+	op.GeoM.Scale(4, 4) // 640x640に拡大描画
+	screen.DrawImage(f.img, op)
 }
 
-func (s *FluidSim) Layout(_, _ int) (int, int) {
-	return windowW, windowH
+func (f *FluidSim) Layout(outsideWidth, outsideHeight int) (int, int) {
+	return N * 4, N * 4
 }
 
 func main() {
-	ebiten.SetWindowSize(windowW, windowH)
-	ebiten.SetWindowTitle("Serious Smoke & Steam Simulator (Go)")
+	ebiten.SetWindowSize(N*4, N*4)
+	ebiten.SetWindowTitle("Go Steam Simulation")
 	if err := ebiten.RunGame(NewFluidSim()); err != nil {
 		log.Fatal(err)
 	}
 }
-u
