@@ -2,261 +2,252 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <title>Serious Smoke & Steam Simulator (JS)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>煙・蒸気シミュレーター (JavaScript)</title>
   <style>
-    body { margin: 0; background: #0b0f19; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; }
-    canvas { width: 600px; height: 600px; image-rendering: auto; box-shadow: 0 0 30px rgba(0,0,0,0.8); cursor: crosshair; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0b1020;
+      color: #e2e8f0;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      gap: 12px;
+    }
+    canvas {
+      width: min(85vw, 560px);
+      height: min(85vw, 560px);
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+      cursor: crosshair;
+      background: #0b1020;
+    }
+    .info { font-size: 13px; color: #94a3b8; }
   </style>
 </head>
 <body>
-<canvas id="sim" width="150" height="150"></canvas>
-<script>
-const canvas = document.getElementById("sim");
-const ctx = canvas.getContext("2d");
+  <canvas id="sim"></canvas>
+  <div class="info">下部中央から蒸気が立ち上ります。ドラッグで蒸気と風を加えられます。</div>
 
-const N = 128; // 計算グリッド解像度
-const size = (N + 2) * (N + 2);
-const dt = 0.1;
-const diff = 0.00001; // 拡散率
-const visc = 0.00001; // 粘性
-const buoyancyForce = 2.8; // 浮力係数
-const vorticityStrength = 25.0; // 渦度閉じ込め強度
+  <script>
+    const canvas = document.getElementById("sim");
+    const ctx = canvas.getContext("2d");
 
-let u = new Float32Array(size), v = new Float32Array(size);
-let uPrev = new Float32Array(size), vPrev = new Float32Array(size);
-let dens = new Float32Array(size), densPrev = new Float32Array(size);
-let temp = new Float32Array(size), tempPrev = new Float32Array(size);
-let curl = new Float32Array(size);
+    const N = 110;
+    const size = (N + 2) * (N + 2);
+    canvas.width = N + 2;
+    canvas.height = N + 2;
 
-const IX = (x, y) => x + (N + 2) * y;
+    const dt = 0.02;
+    const diff = 0.00004;
+    const visc = 0.00004;
+    const buoyancy = 14.0;
+    const vorticityStrength = 22.0;
 
-function addSource(x, s) {
-  for (let i = 0; i < size; i++) x[i] += dt * s[i];
-}
+    let u = new Float32Array(size), v = new Float32Array(size);
+    let u0 = new Float32Array(size), v0 = new Float32Array(size);
+    let dens = new Float32Array(size), dens0 = new Float32Array(size);
+    let temp = new Float32Array(size), temp0 = new Float32Array(size);
+    let curl = new Float32Array(size);
 
-function setBnd(b, x) {
-  for (let i = 1; i <= N; i++) {
-    x[IX(0, i)]     = b === 1 ? -x[IX(1, i)] : x[IX(1, i)];
-    x[IX(N + 1, i)] = b === 1 ? -x[IX(N, i)] : x[IX(N, i)];
-    x[IX(i, 0)]     = b === 2 ? -x[IX(i, 1)] : x[IX(i, 1)];
-    x[IX(i, N + 1)] = b === 2 ? -x[IX(i, N)] : x[IX(i, N)];
-  }
-  x[IX(0, 0)]         = 0.5 * (x[IX(1, 0)] + x[IX(0, 1)]);
-  x[IX(0, N + 1)]     = 0.5 * (x[IX(1, N + 1)] + x[IX(0, N)]);
-  x[IX(N + 1, 0)]     = 0.5 * (x[IX(N, 0)] + x[IX(N + 1, 1)]);
-  x[IX(N + 1, N + 1)] = 0.5 * (x[IX(N, N + 1)] + x[IX(N + 1, N)]);
-}
+    const ix = (x, y) => x + (N + 2) * y;
 
-function linSolve(b, x, x0, a, c, iter = 16) {
-  const invC = 1.0 / c;
-  for (let k = 0; k < iter; k++) {
-    for (let j = 1; j <= N; j++) {
+    function setBnd(b, x) {
       for (let i = 1; i <= N; i++) {
-        x[IX(i, j)] = (x0[IX(i, j)] + a * (
-          x[IX(i - 1, j)] + x[IX(i + 1, j)] +
-          x[IX(i, j - 1)] + x[IX(i, j + 1)]
-        )) * invC;
+        x[ix(0, i)] = b === 1 ? -x[ix(1, i)] : x[ix(1, i)];
+        x[ix(N + 1, i)] = b === 1 ? -x[ix(N, i)] : x[ix(N, i)];
+        x[ix(i, 0)] = b === 2 ? -x[ix(i, 1)] : x[ix(i, 1)];
+        x[ix(i, N + 1)] = b === 2 ? -x[ix(i, N)] : x[ix(i, N)];
+      }
+      x[ix(0, 0)] = 0.5 * (x[ix(1, 0)] + x[ix(0, 1)]);
+      x[ix(0, N + 1)] = 0.5 * (x[ix(1, N + 1)] + x[ix(0, N)]);
+      x[ix(N + 1, 0)] = 0.5 * (x[ix(N, 0)] + x[ix(N + 1, 1)]);
+      x[ix(N + 1, N + 1)] = 0.5 * (x[ix(N, N + 1)] + x[ix(N + 1, N)]);
+    }
+
+    function linSolve(b, x, xPrev, a, c, iter = 10) {
+      const invC = 1.0 / c;
+      for (let k = 0; k < iter; k++) {
+        for (let j = 1; j <= N; j++) {
+          for (let i = 1; i <= N; i++) {
+            x[ix(i, j)] = (xPrev[ix(i, j)] + a * (
+              x[ix(i - 1, j)] + x[ix(i + 1, j)] +
+              x[ix(i, j - 1)] + x[ix(i, j + 1)]
+            )) * invC;
+          }
+        }
+        setBnd(b, x);
       }
     }
-    setBnd(b, x);
-  }
-}
 
-function diffuse(b, x, x0, diffRate) {
-  const a = dt * diffRate * N * N;
-  linSolve(b, x, x0, a, 1 + 4 * a);
-}
-
-function advect(b, d, d0, velX, velY) {
-  const dt0 = dt * N;
-  for (let j = 1; j <= N; j++) {
-    for (let i = 1; i <= N; i++) {
-      let x = i - dt0 * velX[IX(i, j)];
-      let y = j - dt0 * velY[IX(i, j)];
-      if (x < 0.5) x = 0.5;
-      if (x > N + 0.5) x = N + 0.5;
-      if (y < 0.5) y = 0.5;
-      if (y > N + 0.5) y = N + 0.5;
-
-      const i0 = Math.floor(x), i1 = i0 + 1;
-      const j0 = Math.floor(y), j1 = j0 + 1;
-      const s1 = x - i0, s0 = 1 - s1;
-      const t1 = y - j0, t0 = 1 - t1;
-
-      d[IX(i, j)] =
-        s0 * (t0 * d0[IX(i0, j0)] + t1 * d0[IX(i0, j1)]) +
-        s1 * (t0 * d0[IX(i1, j0)] + t1 * d0[IX(i1, j1)]);
+    function diffuse(b, x, xPrev, rate) {
+      const a = dt * rate * N * N;
+      linSolve(b, x, xPrev, a, 1 + 4 * a, 10);
     }
-  }
-  setBnd(b, d);
-}
 
-function applyBuoyancyAndVorticity() {
-  // 1. 浮力（温度と煙密度が高いほど上方向 y < 0 に加速）
-  for (let j = 1; j <= N; j++) {
-    for (let i = 1; i <= N; i++) {
-      const idx = IX(i, j);
-      const forceY = -buoyancyForce * (0.65 * temp[idx] + 0.35 * dens[idx]);
-      v[idx] += dt * forceY;
-      // 自然冷却と蒸気のわずかな消散
-      temp[idx] *= 0.992;
-      dens[idx] *= 0.996;
+    function advect(b, d, dPrev, velX, velY) {
+      const dt0 = dt * N * 0.45;
+      for (let j = 1; j <= N; j++) {
+        for (let i = 1; i <= N; i++) {
+          let x = Math.min(Math.max(i - dt0 * velX[ix(i, j)], 0.5), N + 0.5);
+          let y = Math.min(Math.max(j - dt0 * velY[ix(i, j)], 0.5), N + 0.5);
+
+          const i0 = Math.floor(x), i1 = i0 + 1;
+          const j0 = Math.floor(y), j1 = j0 + 1;
+          const s1 = x - i0, s0 = 1 - s1;
+          const t1 = y - j0, t0 = 1 - t1;
+
+          d[ix(i, j)] =
+            s0 * (t0 * dPrev[ix(i0, j0)] + t1 * dPrev[ix(i0, j1)]) +
+            s1 * (t0 * dPrev[ix(i1, j0)] + t1 * dPrev[ix(i1, j1)]);
+        }
+      }
+      setBnd(b, d);
     }
-  }
 
-  // 2. 渦度（curl = dv/dx - du/dy）計算
-  for (let j = 1; j <= N; j++) {
-    for (let i = 1; i <= N; i++) {
-      const dvdx = (v[IX(i + 1, j)] - v[IX(i - 1, j)]) * 0.5;
-      const dudy = (u[IX(i, j + 1)] - u[IX(i, j - 1)]) * 0.5;
-      curl[IX(i, j)] = Math.abs(dvdx - dudy);
-    }
-  }
+    function applyForces() {
+      for (let j = 1; j <= N; j++) {
+        for (let i = 1; i <= N; i++) {
+          const idx = ix(i, j);
+          v[idx] += dt * (-buoyancy * (0.7 * temp[idx] + 0.3 * dens[idx]));
+          temp[idx] *= 0.992;
+          dens[idx] *= 0.995;
+        }
+      }
 
-  // 3. 渦度閉じ込め力による細かな渦の復元
-  for (let j = 2; j < N; j++) {
-    for (let i = 2; i < N; i++) {
-      let dwx = (curl[IX(i + 1, j)] - curl[IX(i - 1, j)]) * 0.5;
-      let dwy = (curl[IX(i, j + 1)] - curl[IX(i, j - 1)]) * 0.5;
-      const len = Math.hypot(dwx, dwy) + 1e-6;
-      dwx /= len;
-      dwy /= len;
+      for (let j = 1; j <= N; j++) {
+        for (let i = 1; i <= N; i++) {
+          const dvdx = (v[ix(i + 1, j)] - v[ix(i - 1, j)]) * 0.5;
+          const dudy = (u[ix(i, j + 1)] - u[ix(i, j - 1)]) * 0.5;
+          curl[ix(i, j)] = Math.abs(dvdx - dudy);
+        }
+      }
 
-      const idx = IX(i, j);
-      const dvdx = (v[IX(i + 1, j)] - v[IX(i - 1, j)]) * 0.5;
-      const dudy = (u[IX(i, j + 1)] - u[IX(i, j - 1)]) * 0.5;
-      const vort = dvdx - dudy;
+      for (let j = 2; j < N; j++) {
+        for (let i = 2; i < N; i++) {
+          let dwx = (curl[ix(i + 1, j)] - curl[ix(i - 1, j)]) * 0.5;
+          let dwy = (curl[ix(i, j + 1)] - curl[ix(i, j - 1)]) * 0.5;
+          const len = Math.hypot(dwx, dwy) + 1e-6;
+          dwx /= len; dwy /= len;
 
-      u[idx] += dt * vorticityStrength * (dwy * vort);
-      v[idx] += dt * vorticityStrength * (-dwx * vort);
-    }
-  }
-}
+          const idx = ix(i, j);
+          const dvdx = (v[ix(i + 1, j)] - v[ix(i - 1, j)]) * 0.5;
+          const dudy = (u[ix(i, j + 1)] - u[ix(i, j - 1)]) * 0.5;
+          const vort = dvdx - dudy;
 
-function project(velX, velY, p, div) {
-  for (let j = 1; j <= N; j++) {
-    for (let i = 1; i <= N; i++) {
-      div[IX(i, j)] = -0.5 * (
-        velX[IX(i + 1, j)] - velX[IX(i - 1, j)] +
-        velY[IX(i, j + 1)] - velY[IX(i, j - 1)]
-      ) / N;
-      p[IX(i, j)] = 0;
-    }
-  }
-  setBnd(0, div);
-  setBnd(0, p);
-  linSolve(0, p, div, 1, 4, 16);
-
-  for (let j = 1; j <= N; j++) {
-    for (let i = 1; i <= N; i++) {
-      velX[IX(i, j)] -= 0.5 * N * (p[IX(i + 1, j)] - p[IX(i - 1, j)]);
-      velY[IX(i, j)] -= 0.5 * N * (p[IX(i, j + 1)] - p[IX(i, j - 1)]);
-    }
-  }
-  setBnd(1, velX);
-  setBnd(2, velY);
-}
-
-function stepFluid() {
-  addSource(u, uPrev);
-  addSource(v, vPrev);
-  addSource(dens, densPrev);
-  addSource(temp, tempPrev);
-  uPrev.fill(0); vPrev.fill(0); densPrev.fill(0); tempPrev.fill(0);
-
-  applyBuoyancyAndVorticity();
-
-  diffuse(1, uPrev, u, visc);
-  diffuse(2, vPrev, v, visc);
-  project(uPrev, vPrev, u, v);
-
-  advect(1, u, uPrev, uPrev, vPrev);
-  advect(2, v, vPrev, uPrev, vPrev);
-  project(u, v, uPrev, vPrev);
-
-  diffuse(0, densPrev, dens, diff);
-  advect(0, dens, densPrev, u, v);
-
-  diffuse(0, tempPrev, temp, diff * 1.5);
-  advect(0, temp, tempPrev, u, v);
-}
-
-// 下部中央の蒸気発生源
-function emitSteamSource() {
-  const cx = Math.floor(N / 2);
-  const cy = N - 8;
-  for (let dy = -2; dy <= 2; dy++) {
-    for (let dx = -6; dx <= 6; dx++) {
-      if (dx * dx + dy * dy <= 36) {
-        const idx = IX(cx + dx, cy + dy);
-        dens[idx] = Math.min(2.5, dens[idx] + 0.35);
-        temp[idx] = Math.min(3.0, temp[idx] + 0.5);
-        v[idx] -= 1.2;
-        u[idx] += Math.sin(performance.now() * 0.005 + dx * 0.4) * 0.25;
+          u[idx] += dt * vorticityStrength * dwy * vort;
+          v[idx] -= dt * vorticityStrength * dwx * vort;
+        }
       }
     }
-  }
-}
 
-let isDown = false, lastX = 0, lastY = 0;
-canvas.addEventListener("pointerdown", e => {
-  isDown = true;
-  const r = canvas.getBoundingClientRect();
-  lastX = ((e.clientX - r.left) / r.width) * N;
-  lastY = ((e.clientY - r.top) / r.height) * N;
-});
-window.addEventListener("pointerup", () => isDown = false);
-canvas.addEventListener("pointermove", e => {
-  if (!isDown) return;
-  const r = canvas.getBoundingClientRect();
-  const gx = Math.floor(((e.clientX - r.left) / r.width) * N);
-  const gy = Math.floor(((e.clientY - r.top) / r.height) * N);
-  const vx = (gx - lastX) * 4.0;
-  const vy = (gy - lastY) * 4.0;
-  lastX = gx; lastY = gy;
+    function project(velX, velY, p, div) {
+      for (let j = 1; j <= N; j++) {
+        for (let i = 1; i <= N; i++) {
+          div[ix(i, j)] = -0.5 * (
+            velX[ix(i + 1, j)] - velX[ix(i - 1, j)] +
+            velY[ix(i, j + 1)] - velY[ix(i, j - 1)]
+          ) / N;
+          p[ix(i, j)] = 0;
+        }
+      }
+      setBnd(0, div); setBnd(0, p);
+      linSolve(0, p, div, 1, 4, 12);
 
-  for (let j = -3; j <= 3; j++) {
-    for (let i = -3; i <= 3; i++) {
-      const x = gx + i, y = gy + j;
-      if (x >= 1 && x <= N && y >= 1 && y <= N && i*i + j*j <= 9) {
-        const idx = IX(x, y);
-        dens[idx] = Math.min(3.0, dens[idx] + 0.8);
-        temp[idx] = Math.min(3.5, temp[idx] + 1.0);
-        u[idx] += vx;
-        v[idx] += vy;
+      for (let j = 1; j <= N; j++) {
+        for (let i = 1; i <= N; i++) {
+          velX[ix(i, j)] -= 0.5 * N * (p[ix(i + 1, j)] - p[ix(i - 1, j)]);
+          velY[ix(i, j)] -= 0.5 * N * (p[ix(i, j + 1)] - p[ix(i, j - 1)]);
+        }
+      }
+      setBnd(1, velX); setBnd(2, velY);
+    }
+
+    function emitSteam(timeSec) {
+      const cx = Math.floor(N / 2), cy = N - 12;
+      for (let dy = -3; dy <= 3; dy++) {
+        for (let dx = -9; dx <= 9; dx++) {
+          if (dx * dx + dy * dy <= 81) {
+            const idx = ix(cx + dx, cy + dy);
+            dens[idx] = Math.min(5.0, dens[idx] + 0.8);
+            temp[idx] = Math.min(6.0, temp[idx] + 1.0);
+            v[idx] = Math.max(-1.6, v[idx] - 0.35);
+            u[idx] += Math.sin(timeSec * 3.5 + dx * 0.35) * 0.12;
+          }
+        }
       }
     }
-  }
-});
 
-canvas.width = N + 2;
-canvas.height = N + 2;
-const imgData = ctx.createImageData(canvas.width, canvas.height);
+    function step() {
+      applyForces();
+      u0.set(u); v0.set(v);
+      diffuse(1, u, u0, visc); diffuse(2, v, v0, visc);
+      project(u, v, u0, v0);
 
-function render() {
-  const data = imgData.data;
-  for (let j = 0; j < N + 2; j++) {
-    for (let i = 0; i < N + 2; i++) {
-      const pIdx = (i + j * (N + 2)) * 4;
-      const d = Math.min(1.0, dens[IX(i, j)]);
-      const t = Math.min(1.0, temp[IX(i, j)] * 0.4);
-      // 暗い背景から青白い蒸気・煙へのグラデーション
-      data[pIdx]     = Math.floor(11 + d * 215 + t * 25);
-      data[pIdx + 1] = Math.floor(15 + d * 225 + t * 20);
-      data[pIdx + 2] = Math.floor(25 + d * 230);
-      data[pIdx + 3] = 255;
+      u0.set(u); v0.set(v);
+      advect(1, u, u0, u0, v0); advect(2, v, v0, u0, v0);
+      project(u, v, u0, v0);
+
+      dens0.set(dens); diffuse(0, dens, dens0, diff);
+      dens0.set(dens); advect(0, dens, dens0, u, v);
+
+      temp0.set(temp); diffuse(0, temp, temp0, diff * 1.4);
+      temp0.set(temp); advect(0, temp, temp0, u, v);
     }
-  }
-  ctx.putImageData(imgData, 0, 0);
-}
 
-function loop() {
-  emitSteamSource();
-  stepFluid();
-  render();
-  requestAnimationFrame(loop);
-}
-loop();
-</script>
-</body>
-</html>
+    let pointerDown = false, prevX = 0, prevY = 0;
+    const toGrid = (cx, cy) => {
+      const r = canvas.getBoundingClientRect();
+      return {
+        gx: Math.floor(((cx - r.left) / r.width) * N),
+        gy: Math.floor(((cy - r.top) / r.height) * N)
+      };
+    };
+
+    canvas.addEventListener("pointerdown", (e) => {
+      pointerDown = true;
+      ({ gx: prevX, gy: prevY } = toGrid(e.clientX, e.clientY));
+    });
+    window.addEventListener("pointerup", () => pointerDown = false);
+    canvas.addEventListener("pointermove", (e) => {
+      if (!pointerDown) return;
+      const { gx, gy } = toGrid(e.clientX, e.clientY);
+      const vx = (gx - prevX) * 1.4, vy = (gy - prevY) * 1.4;
+      prevX = gx; prevY = gy;
+
+      for (let dy = -4; dy <= 4; dy++) {
+        for (let dx = -4; dx <= 4; dx++) {
+          const x = gx + dx, y = gy + dy;
+          if (dx * dx + dy * dy <= 16 && x >= 1 && x <= N && y >= 1 && y <= N) {
+            const idx = ix(x, y);
+            dens[idx] = Math.min(5.0, dens[idx] + 1.5);
+            temp[idx] = Math.min(6.0, temp[idx] + 1.8);
+            u[idx] += vx; v[idx] += vy;
+          }
+        }
+      }
+    });
+
+    const imageData = ctx.createImageData(canvas.width, canvas.height);
+    function render() {
+      const data = imageData.data;
+      for (let j = 0; j < N + 2; j++) {
+        for (let i = 0; i < N + 2; i++) {
+          const idx = ix(i, j);
+          const p = (i + j * (N + 2)) * 4;
+          const d = Math.min(1.0, dens[idx] * 1.6);
+          const t = Math.min(1.0, temp[idx] * 0.25);
+          data[p]     = Math.min(255, Math.floor(11 + d * 224 + t * 20));
+          data[p + 1] = Math.min(255, Math.floor(16 + d * 232 + t * 14));
+          data[p + 2] = Math.min(255, Math.floor(32 + d * 223));
+          data[p + 3] = 255;
+        }
+      }
+      ctx.putImageData(imageData, 0, 0);
+    }
+
+    function loop(now
