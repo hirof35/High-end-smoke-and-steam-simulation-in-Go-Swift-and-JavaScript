@@ -250,4 +250,13 @@
       ctx.putImageData(imageData, 0, 0);
     }
 
-    function loop(now
+    function loop(nowMs) {
+      emitSteam(nowMs * 0.001);
+      step();
+      render();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
